@@ -1,0 +1,468 @@
+--// Services
+local Players         = game:GetService("Players")
+local HttpService     = game:GetService("HttpService")
+local StarterGui      = game:GetService("StarterGui")
+local TeleportService = game:GetService("TeleportService")
+local TweenService    = game:GetService("TweenService")
+local Lighting        = game:GetService("Lighting")
+local RunService      = game:GetService("RunService")
+local TextService     = game:GetService("TextService")
+local UserInputService= game:GetService("UserInputService")
+
+local player    = Players.LocalPlayer
+local playerGui = player:WaitForChild("PlayerGui")
+
+--// 1) FastFlags File Check
+local folderPath = "ClientSettings"
+local filePath   = folderPath .. "/ClientAppSettings.json"
+
+-- reusable apply‐FastFlags function
+local function applyFastFlags()
+    local rawJson = readfile(filePath)
+    local ok2, flags = pcall(HttpService.JSONDecode, HttpService, rawJson)
+    if not ok2 or type(flags) ~= "table" then
+        warn("❌ Failed to parse ClientAppSettings JSON:", rawJson)
+        player:Kick("❌ Failed to parse FastFlags JSON.")
+        return
+    end
+
+    local applied, skipped = 0, 0
+    for fullKey, rawValue in pairs(flags) do
+        local key = fullKey
+            :gsub("^DFFlag", "")
+            :gsub("^FFlag", "")
+            :gsub("^DFInt", "")
+            :gsub("^FInt", "")
+            :gsub("^DFString", "")
+            :gsub("^FString", "")
+
+        local ok3
+        if fullKey:find("Flag") then
+            local bool = (rawValue == "True")
+            ok3 = pcall(setfflag, key, bool and "True" or "False")
+        elseif fullKey:find("Int") then
+            local n = tonumber(rawValue)
+            if n then ok3 = pcall(setfflag, key, tostring(n)) end
+        elseif fullKey:find("String") then
+            ok3 = pcall(setfflag, key, rawValue)
+        end
+
+        if ok3 then
+            applied += 1
+        else
+            skipped += 1
+            warn("⚠️ Skipped invalid flag:", fullKey)
+        end
+    end
+
+    StarterGui:SetCore("SendNotification", {
+        Title = "FastFlags",
+        Text = ("✅ Applied %d flags, skipped %d invalid."):format(applied, skipped),
+        Duration = 5
+    })
+end
+
+--// 2) FastFlags File Check & Prompt (modern, aesthetic GUI)
+if not isfolder(folderPath) or not isfile(filePath) then
+    -- Create ScreenGui
+    local screenGui = Instance.new("ScreenGui")
+    screenGui.Name          = "Onyx"
+    screenGui.ResetOnSpawn  = false
+    screenGui.IgnoreGuiInset= true
+    screenGui.Parent        = playerGui
+
+    -- Blur effect
+    local blur = Instance.new("BlurEffect")
+    blur.Size   = 24
+    blur.Parent = Lighting
+
+    -- Background overlay
+    local overlay = Instance.new("Frame", screenGui)
+    overlay.BackgroundColor3       = Color3.fromRGB(0, 0, 0)
+    overlay.BackgroundTransparency = 0.6
+    overlay.Size                  = UDim2.new(1, 0, 1, 0)
+    overlay.ZIndex                = 0
+
+    -- Shadow Frame
+    local shadow = Instance.new("Frame", screenGui)
+    shadow.AnchorPoint            = Vector2.new(0.5, 0.5)
+    shadow.Position               = UDim2.new(0.5, 6, 0.5, 6)
+    shadow.Size                   = UDim2.new(0, 400, 0, 280)
+    shadow.BackgroundColor3       = Color3.new(0, 0, 0)
+    shadow.BackgroundTransparency = 0.7
+    shadow.ZIndex                 = 0
+    Instance.new("UICorner", shadow).CornerRadius = UDim.new(0, 14)
+
+    -- Main Frame
+    local frame = Instance.new("Frame", screenGui)
+    frame.AnchorPoint     = Vector2.new(0.5, 0.5)
+    frame.Position        = UDim2.new(0.5, 0, 0.5, 0)
+    frame.Size            = UDim2.new(0, 400, 0, 280)
+    frame.BackgroundColor3= Color3.fromRGB(24, 24, 28)
+    frame.BorderSizePixel = 0
+    frame.ZIndex          = 1
+    Instance.new("UICorner", frame).CornerRadius = UDim.new(0, 14)
+
+    -- Drag logic
+    local dragging, dragInput, dragStart, startPos = false, nil, nil, nil
+    local function updateDrag(input)
+        if not dragging then return end
+        local delta = input.Position - dragStart
+        frame.Position = UDim2.new(0, startPos.X + delta.X, 0, startPos.Y + delta.Y)
+    end
+    frame.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 then
+            dragging = true
+            dragStart = input.Position
+            startPos = Vector2.new(frame.Position.X.Offset, frame.Position.Y.Offset)
+            input.Changed:Connect(function()
+                if input.UserInputState == Enum.UserInputState.End then
+                    dragging = false
+                end
+            end)
+        end
+    end)
+    frame.InputChanged:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseMovement then
+            dragInput = input
+        end
+    end)
+    UserInputService.InputChanged:Connect(function(input)
+        if input == dragInput then
+            updateDrag(input)
+        end
+    end)
+
+    -- Gradient on frame
+    local gradient = Instance.new("UIGradient", frame)
+    gradient.Rotation = 90
+    gradient.Color    = ColorSequence.new{
+        ColorSequenceKeypoint.new(0.0, Color3.fromRGB(80, 0, 150)),
+        ColorSequenceKeypoint.new(0.5, Color3.fromRGB(0, 140, 255)),
+        ColorSequenceKeypoint.new(1.0, Color3.fromRGB(80, 0, 150)),
+    }
+    task.spawn(function()
+        local rot = 0
+        local dir = 1
+        while gradient and gradient.Parent do
+            rot = rot + (dir * 0.5)
+            if rot >= 180 or rot <= 0 then
+                dir = -dir
+            end
+            gradient.Rotation = rot
+            RunService.RenderStepped:Wait()
+        end
+    end)
+
+    -- Pop‐in tweens
+    frame.Size  = UDim2.new(0, 0, 0, 0)
+    shadow.Size = UDim2.new(0, 0, 0, 0)
+    local tweenOpts = TweenInfo.new(0.5, Enum.EasingStyle.Quart, Enum.EasingDirection.Out)
+    TweenService:Create(frame,  tweenOpts, { Size = UDim2.new(0, 400, 0, 280) }):Play()
+    TweenService:Create(shadow, tweenOpts, { Size = UDim2.new(0, 400, 0, 280) }):Play()
+
+    -- Title
+    local title = Instance.new("TextLabel", frame)
+    title.Text               = "⚡️ Onyx"
+    title.Font               = Enum.Font.GothamBold
+    title.TextSize           = 24
+    title.TextColor3         = Color3.new(1, 1, 1)
+    title.Size               = UDim2.new(1, 0, 0, 40)
+    title.BackgroundTransparency = 1
+
+    -- Description
+    local desc = Instance.new("TextLabel", frame)
+    desc.Text                = "Missing ClientAppSettings.json file.\nPaste custom flags or auto-generate below."
+    desc.Font                = Enum.Font.Legacy
+    desc.TextSize            = 16
+    desc.TextWrapped         = true
+    desc.TextColor3          = Color3.fromRGB(180, 180, 200)
+    desc.Size                = UDim2.new(1, -20, 0, 60)
+    desc.Position            = UDim2.new(0, 10, 0, 45)
+    desc.BackgroundTransparency = 1
+
+    -- Dismiss & Make File buttons
+    local btnGotIt = Instance.new("TextButton", frame)
+    btnGotIt.Text           = "❌ Dismiss"
+    btnGotIt.Font           = Enum.Font.GothamBold
+    btnGotIt.TextSize       = 18
+    btnGotIt.TextColor3     = Color3.new(1,1,1)
+    btnGotIt.BackgroundColor3 = Color3.fromRGB(150, 40, 40)
+    btnGotIt.Size           = UDim2.new(0.48, -10, 0, 36)
+    btnGotIt.Position       = UDim2.new(0, 10, 1, -46)
+    Instance.new("UICorner", btnGotIt).CornerRadius = UDim.new(0, 8)
+
+    local btnMake = Instance.new("TextButton", frame)
+    btnMake.Text            = "📝 Make File"
+    btnMake.Font            = Enum.Font.GothamBold
+    btnMake.TextSize        = 18
+    btnMake.TextColor3      = Color3.new(1,1,1)
+    btnMake.BackgroundColor3 = Color3.fromRGB(40, 140, 60)
+    btnMake.Size            = UDim2.new(0.48, -10, 0, 36)
+    btnMake.Position        = UDim2.new(0.52, 0, 1, -46)
+    Instance.new("UICorner", btnMake).CornerRadius = UDim.new(0, 8)
+
+    btnGotIt.MouseButton1Click:Connect(function()
+        blur:Destroy()
+        screenGui:Destroy()
+    end)
+
+    btnMake.MouseButton1Click:Connect(function()
+        if frame:FindFirstChild("TextBox") then return end
+
+        desc.Visible     = false
+        btnGotIt.Visible = false
+        btnMake.Visible  = false
+
+        -- ScrollingFrame + TextBox
+        local scrollFrame = Instance.new("ScrollingFrame", frame)
+        scrollFrame.Name               = "TextScroll"
+        scrollFrame.Size               = UDim2.new(1, -20, 0, 150)
+        scrollFrame.Position           = UDim2.new(0, 10, 0, 35)
+        scrollFrame.CanvasSize         = UDim2.new(0, 0, 0, 150)
+        scrollFrame.ScrollBarThickness = 8
+        scrollFrame.BackgroundTransparency = 1
+        scrollFrame.ClipsDescendants   = true
+
+        local textBox = Instance.new("TextBox", scrollFrame)
+        scrollFrame.ScrollingEnabled   = false
+        textBox.Name                   = "TextBox"
+        textBox.Size                   = UDim2.new(1, 0, 0, 160)
+        textBox.Position               = UDim2.new(0, 0, 0, 0)
+        textBox.ClearTextOnFocus       = false
+        textBox.MultiLine              = true
+        textBox.TextWrapped            = true
+        textBox.Font                   = Enum.Font.Code
+        textBox.TextSize               = 15
+        textBox.TextColor3             = Color3.new(1, 1, 1)
+        textBox.BackgroundColor3       = Color3.fromRGB(30, 30, 35)
+        textBox.BackgroundTransparency = 0.6
+        textBox.TextXAlignment         = Enum.TextXAlignment.Left
+        textBox.TextYAlignment         = Enum.TextYAlignment.Top
+
+        textBox.Focused:Connect(function() scrollFrame.ScrollingEnabled = true end)
+        textBox.FocusLost:Connect(function() scrollFrame.ScrollingEnabled = false end)
+
+        local function updateScrollSize()
+            local width = textBox.AbsoluteSize.X
+            if width <= 0 then return end
+            local measured = TextService:GetTextSize(
+                textBox.Text,
+                textBox.TextSize,
+                textBox.Font,
+                Vector2.new(width, math.huge)
+            )
+            scrollFrame.CanvasSize = UDim2.new(0, 0, 0, measured.Y + 20)
+        end
+        textBox:GetPropertyChangedSignal("Text"):Connect(updateScrollSize)
+        textBox:GetPropertyChangedSignal("AbsoluteSize"):Connect(updateScrollSize)
+        updateScrollSize()
+
+local placeholderText = [[{
+  "DFIntTaskSchedulerTargetFps": "31",
+  "FFlagDebugDisplayFPS": "False",
+  "FFlagDebugSkyGray": "True"
+}]]
+textBox.Text = placeholderText
+
+-- stash for Undo
+local lastText = nil
+
+-- Focus / unfocus placeholder logic
+textBox.Focused:Connect(function()
+    scrollFrame.ScrollingEnabled = true
+    if textBox.Text == placeholderText then
+        textBox.Text = ""
+    end
+end)
+
+textBox.FocusLost:Connect(function()
+    scrollFrame.ScrollingEnabled = false
+    if textBox.Text == "" then
+        textBox.Text = placeholderText
+    end
+end)
+
+-- Moved Clear Button (above Save)
+local btnClear = Instance.new("TextButton", frame)
+btnClear.Name              = "BtnClear"
+btnClear.Text              = "Clear"
+btnClear.Font              = Enum.Font.GothamBold
+btnClear.TextSize          = 18
+btnClear.TextColor3        = Color3.new(1, 1, 1)
+btnClear.BackgroundColor3  = Color3.fromRGB(150, 40, 40)
+btnClear.Size              = UDim2.new(0.49, -10, 0, 36)
+btnClear.Position          = UDim2.new(0, 10, 1, -88)
+Instance.new("UICorner", btnClear).CornerRadius = UDim.new(0, 8)
+
+-- Undo-Clear Button (formerly Paste)
+local btnUndo = Instance.new("TextButton", frame)
+btnUndo.Name               = "BtnUndoClear"
+btnUndo.Text               = "Undo Clear"
+btnUndo.Font               = Enum.Font.GothamBold
+btnUndo.TextSize           = 18
+btnUndo.TextColor3         = Color3.new(1, 1, 1)
+btnUndo.BackgroundColor3   = Color3.fromRGB(40, 120, 180)
+btnUndo.Size               = UDim2.new(0.49, -10, 0, 36)
+btnUndo.Position           = UDim2.new(0.52, -5, 1, -88)
+Instance.new("UICorner", btnUndo).CornerRadius = UDim.new(0, 8)
+
+-- ─── Clear-button state logic ───
+local function updateClearButton()
+    local isPlaceholder = (textBox.Text == placeholderText)
+    btnClear.AutoButtonColor  = not isPlaceholder
+    btnClear.BackgroundColor3 = isPlaceholder
+        and Color3.fromRGB(90, 90, 90)
+        or Color3.fromRGB(150, 40, 40)
+end
+textBox:GetPropertyChangedSignal("Text"):Connect(updateClearButton)
+updateClearButton()
+
+-- ─── Undo-button state logic ───
+local function updateUndoButton()
+    local canUndo = lastText ~= nil
+    btnUndo.AutoButtonColor       = canUndo
+    btnUndo.BackgroundTransparency = canUndo and 0 or 0.5
+end
+textBox:GetPropertyChangedSignal("Text"):Connect(updateUndoButton)
+updateUndoButton()
+
+-- Clear click: stash and clear
+btnClear.MouseButton1Click:Connect(function()
+    if textBox.Text == placeholderText then return end
+    lastText = textBox.Text
+    textBox.Text = placeholderText
+end)
+
+-- Undo click: restore if possible
+btnUndo.MouseButton1Click:Connect(function()
+    if lastText then
+        textBox.Text = lastText
+        lastText = nil
+    end
+end)
+        -- Save to File button
+        local btnSave = Instance.new("TextButton", frame)
+        btnSave.Text               = "💾 Save to File"
+        btnSave.Font               = Enum.Font.GothamBold
+        btnSave.TextSize           = 18
+        btnSave.TextColor3         = Color3.new(1,1,1)
+        btnSave.BackgroundColor3   = Color3.fromRGB(40,120,60)
+        btnSave.Size               = UDim2.new(1, -20, 0, 36)
+        btnSave.Position           = UDim2.new(0, 10, 1, -46)
+        Instance.new("UICorner", btnSave).CornerRadius = UDim.new(0, 8)
+
+        btnSave.MouseButton1Click:Connect(function()
+            local raw = textBox.Text
+            local success, parsed = pcall(HttpService.JSONDecode, HttpService, raw)
+            if not success or typeof(parsed) ~= "table" then
+                StarterGui:SetCore("SendNotification", {
+                    Title = "FastFlags",
+                    Text = "❌ Invalid JSON. Check your formatting.",
+                    Duration = 5,
+                    Icon = "rbxassetid://6031071050"
+                })
+                return
+            end
+
+            makefolder(folderPath)
+            writefile(filePath, HttpService:JSONEncode(parsed))
+
+            StarterGui:SetCore("SendNotification", {
+                Title = "FastFlags",
+                Text  = "✅ File created at:\n" .. filePath,
+                Duration = 5
+            })
+
+            blur:Destroy()
+            screenGui:Destroy()
+
+            -- Next-step mini menu
+            local miniGui = Instance.new("ScreenGui")
+            miniGui.Name         = "FastFlagsNextMenu"
+            miniGui.ResetOnSpawn = false
+            miniGui.Parent       = playerGui
+
+            local miniFrame = Instance.new("Frame", miniGui)
+            miniFrame.Size             = UDim2.new(0, 260, 0, 100)
+            miniFrame.AnchorPoint      = Vector2.new(0.5, 0.5)
+            miniFrame.Position         = UDim2.new(0.5, 0.5, 0.5, 0)
+            miniFrame.BackgroundColor3 = Color3.fromRGB(24, 24, 28)
+            miniFrame.BorderSizePixel  = 0
+            Instance.new("UICorner", miniFrame).CornerRadius = UDim.new(0, 12)
+
+            -- Rainbow gradient on miniFrame
+            local gradMini = Instance.new("UIGradient", miniFrame)
+            gradMini.Rotation = 90
+            gradMini.Color    = ColorSequence.new{ 
+                ColorSequenceKeypoint.new(0.0, Color3.fromRGB(80, 0, 150)),
+                ColorSequenceKeypoint.new(0.5, Color3.fromRGB(0, 140, 255)),
+                ColorSequenceKeypoint.new(1.0, Color3.fromRGB(80, 0, 150)),
+            }
+            task.spawn(function()
+                local rot = 0
+                local dir = 1
+                while gradMini.Parent do
+                    rot = rot + (dir * 0.5)
+                    if rot >= 180 or rot <= 0 then
+                        dir = -dir
+                    end
+                    gradMini.Rotation = rot
+                    RunService.RenderStepped:Wait()
+                end
+            end)
+
+            -- Label
+            local lbl = Instance.new("TextLabel", miniFrame)
+            lbl.Size                   = UDim2.new(1, 0, 0, 30)
+            lbl.Position               = UDim2.new(0, 0, 0, 0)
+            lbl.BackgroundTransparency = 1
+            lbl.Font                   = Enum.Font.GothamBold
+            lbl.TextSize               = 20
+            lbl.TextColor3             = Color3.new(1, 1, 1)
+            lbl.Text                   = "Next Steps"
+
+            -- Apply Flags button
+            local btnApply = Instance.new("TextButton", miniFrame)
+            btnApply.Size              = UDim2.new(0.48, -5, 0, 40)
+            btnApply.Position          = UDim2.new(0, 5, 0, 50)
+            btnApply.Text              = "⚙️ Apply Flags"
+            btnApply.Font              = Enum.Font.GothamBold
+            btnApply.TextSize          = 18
+            btnApply.TextColor3        = Color3.new(1, 1, 1)
+            btnApply.BackgroundColor3  = Color3.fromRGB(40, 120, 60)
+            Instance.new("UICorner", btnApply).CornerRadius = UDim.new(0, 8)
+
+            -- Rejoin Place button
+            local btnTP = Instance.new("TextButton", miniFrame)
+            btnTP.Size                 = UDim2.new(0.48, -5, 0, 40)
+            btnTP.Position             = UDim2.new(0.52, 0, 0, 50)
+            btnTP.Text                 = "👀 Rejoin Place"
+            btnTP.Font                 = Enum.Font.GothamBold
+            btnTP.TextSize             = 18
+            btnTP.TextColor3           = Color3.new(1, 1, 1)
+            btnTP.BackgroundColor3     = Color3.fromRGB(40, 80, 120)
+            Instance.new("UICorner", btnTP).CornerRadius = UDim.new(0, 8)
+
+            btnApply.MouseButton1Click:Connect(function()
+                applyFastFlags()
+                miniGui:Destroy()
+                delay(5, function()
+                    player:Kick("✅ FastFlags loaded successfully! 🎉")
+                end)
+            end)
+
+            btnTP.MouseButton1Click:Connect(function()
+                applyFastFlags()
+                miniGui:Destroy()
+                TeleportService:Teleport(game.PlaceId)
+            end)
+        end)
+    end)
+else
+    --// 3) If the JSON already exists, auto‐apply and schedule kick
+    applyFastFlags()
+    delay(5, function()
+        player:Kick("✅ FastFlags loaded successfully! 🎉")
+    end)
+end
